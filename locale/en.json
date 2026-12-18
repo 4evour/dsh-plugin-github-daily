@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "GitHub daily patrol",
-    "description": "Adds two tools that read all open PR and Issue comments through the GitHub API and build the daily handling report. It does not use web search."
+    "description": "Adds github_daily_collect and github_daily_verify: read all open PR/Issue comments through the local gh login and GitHub API, write a handling report, then verify it against the bound scan before committing. Uses no web search; schedule the daily task separately."
   }
 }

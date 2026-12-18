@@ -190,8 +190,11 @@ async function resolveContext(ctx, cfg, exec) {
     if (exec.agent) {
       try {
         cwd = await ctx.workingDirectory.ensure(exec.agent, exec.signal)
-      } catch {
-        // Fall back to the process cwd only when no session directory is available.
+      } catch (error) {
+        throw new Error(
+          `Cannot resolve the session working directory for the default dataDir: ${error?.message || error}. `
+          + 'Set the github-daily row config dataDir to an absolute runtime data directory and retry.',
+        )
       }
     }
     dataDir = path.join(cwd, 'github-daily')
@@ -256,7 +259,12 @@ const emptyCollectResult = (error, warnings = []) => ({
 
 function renderCollect(_args, value) {
   if (!value.ok) {
-    const lines = ['COLLECT_FAILED', value.error || value.summary || 'Unknown collection failure.']
+    const lines = [
+      'COLLECT_FAILED',
+      value.error || value.summary || 'Unknown collection failure.',
+      'State: baseline NOT advanced, no report was accepted. Do NOT call github_daily_verify with an old report.',
+      'Next: fix the cause (plugin/network/gh auth/Python), rerun github_daily_collect, and only verify a report written from that successful scan. If collection keeps failing, report the error to the user.',
+    ]
     if (value.warnings?.length) {
       lines.push('Warnings:')
       for (const w of value.warnings) lines.push(`- ${w}`)
@@ -410,7 +418,8 @@ export function apply(ctx, config = {}) {
     host: 'independent',
     description:
       'Verify that a written GitHub daily report covers every required row/link, every bot event, all overview/audit sections, and contains no "待填写" placeholder. ' +
-      'On success it commits the current scan as the new baseline; on failure it returns the exact missing items and does not advance state. ' +
+      'Checks the report structurally (7-column main rows with non-empty gist and advice cells, 6-column bot rows, overview rows and scanId) against the immutable scan archive named by scanId. ' +
+      'On success it commits that scan as the new baseline; on failure it returns the exact missing items and does not advance state. ' +
       'Call only after github_daily_collect succeeded and you wrote the report to reportPath. Relative report paths resolve inside the runtime data directory.',
     parameters: {
       type: 'object',
@@ -420,8 +429,12 @@ export function apply(ctx, config = {}) {
           type: 'string',
           description: 'Path of the finished daily report Markdown file. Use the absolute reportPath returned by github_daily_collect; relative paths resolve against the runtime data directory (default <session cwd>/github-daily).',
         },
+        scanId: {
+          type: 'string',
+          description: 'The exact scanId returned by github_daily_collect for this report. Verification reads scans/archive/<scanId> so a newer collection cannot make an old report pass against the wrong candidate state.',
+        },
       },
-      required: ['report'],
+      required: ['report', 'scanId'],
     },
     output: { schema: verifyOutputSchema, render: renderVerify },
     timeoutMs: 120000,
@@ -430,6 +443,7 @@ export function apply(ctx, config = {}) {
         const info = await resolveContext(ctx, cfg, exec)
         const raw = typeof args?.report === 'string' ? args.report.trim() : ''
         const reportPath = raw ? (path.isAbsolute(raw) ? path.normalize(raw) : path.resolve(info.dataDir, raw)) : ''
+        const scanId = typeof args?.scanId === 'string' ? args.scanId.trim() : ''
         if (!reportPath) {
           const error = 'Missing required parameter "report" (path of the finished Markdown report).'
           return { ...emptyVerifyResult('', info.statePath, error), summary: 'VERIFY_FAILED: missing report path' }
@@ -438,8 +452,21 @@ export function apply(ctx, config = {}) {
           const error = `Report file not found: ${reportPath}. Write the report to the reportPath returned by github_daily_collect first.`
           return { ...emptyVerifyResult(reportPath, info.statePath, error), summary: 'VERIFY_FAILED: report missing' }
         }
+        if (!scanId) {
+          const error = 'Missing required parameter "scanId" (the scanId returned by github_daily_collect for this report).'
+          return { ...emptyVerifyResult(reportPath, info.statePath, error), summary: 'VERIFY_FAILED: missing scanId' }
+        }
+        if (!/^[0-9A-Za-z._-]+$/.test(scanId)) {
+          const error = `Invalid scanId "${scanId}": expected only letters, digits, dot, underscore or hyphen.`
+          return { ...emptyVerifyResult(reportPath, info.statePath, error), summary: 'VERIFY_FAILED: invalid scanId' }
+        }
+        const scanArchive = path.join(info.dataDir, 'scans', 'archive', scanId)
+        if (!existsSync(path.join(scanArchive, 'scan.json')) || !existsSync(path.join(scanArchive, 'candidate_state.json'))) {
+          const error = `Scan archive not found for scanId ${scanId}: ${scanArchive}. Call github_daily_collect again and use the scanId + reportPath it returns; never verify a stale scan.`
+          return { ...emptyVerifyResult(reportPath, info.statePath, error), summary: 'VERIFY_FAILED: scan archive missing' }
+        }
         const res = await runPython(cfg, [
-          'verify', '--report', reportPath, '--state', info.statePath,
+          'verify', '--scan-dir', scanArchive, '--report', reportPath, '--state', info.statePath,
         ], {
           cwd: info.cwd,
           env: pythonEnv(info.dataDir),
@@ -461,7 +488,7 @@ export function apply(ctx, config = {}) {
         }
         return {
           ok: true,
-          summary: `VERIFY_OK: report ${reportPath} passed; state committed at ${statePath}`,
+          summary: `VERIFY_OK: report ${reportPath} passed for scan ${scanId}; state committed at ${statePath}`,
           reportPath,
           statePath,
           requiredRows: intOf(map.get('REQUIRED_ROWS')),

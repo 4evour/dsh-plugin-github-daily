@@ -1695,6 +1695,7 @@ def render_audit_section(audit: dict[str, Any]) -> str:
     lines = ["<!-- audit-section -->", "### 数据完整性核对", ""]
     mode = "基线扫描（首次运行，历史评论不列为新增）" if audit.get("baseline") else "增量扫描"
     lines.append(f"- 扫描模式：{mode}；账号 `{audit.get('login')}`。")
+    lines.append(f"- 扫描批次：`{audit.get('scanId')}`。")
     lines.append(f"- 扫描时间：{audit.get('scan_started_local')} 至 {audit.get('scan_finished_local')}（北京时间）；上次成功扫描：{audit.get('last_scan_local') or '无（本次建立基线）'}。")
     lines.append(
         f"- 覆盖对象：{audit.get('open_prs', 0)} 个 open PR、{audit.get('open_issues', 0)} 个 open Issue；"
@@ -1731,7 +1732,7 @@ def render_audit_section(audit: dict[str, Any]) -> str:
             lines.append(f"  - {w}")
     else:
         lines.append("- 备注 / 警告：无。")
-    lines.append("- 说明：机器人/自动化评论已完整读取并单列，不进入人工待办；完整原始数据保存在本轮 `scan.json` 中。")
+    lines.append("- 说明：机器人/自动化评论已完整读取；仅本轮新增/编辑的事件逐条列入机器人表（基线不重复历史机器人评论），不进入人工待办；这些事件保存在本轮 `scan.json` 的 `bot_events` 中。");
     return "\n".join(lines)
 
 
@@ -2183,6 +2184,7 @@ def cmd_collect(args: argparse.Namespace) -> int:
     audit = {
         "baseline": baseline,
         "login": login,
+        "scanId": scan_id,
         "scan_started_local": local_str(started),
         "scan_finished_local": local_str(finished),
         "last_scan_local": local_str(prev_last_scan) if prev_last_scan else None,
@@ -2233,6 +2235,14 @@ def cmd_collect(args: argparse.Namespace) -> int:
     audit_section = render_audit_section(audit)
     local_date = finished.astimezone(CST).strftime("%Y-%m-%d")
     report_path = REPORTS_DIR / f"{local_date}.md"
+    # A rerun on the same day will later replace reports/YYYY-MM-DD.md. Preserve
+    # whatever was there before this scan (usually a previously delivered report).
+    if report_path.exists():
+        backup_dir = REPORTS_DIR / "archive"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        backup_path = backup_dir / f"{local_date}.before-{scan_id}.md"
+        if not backup_path.exists():
+            shutil.copy2(report_path, backup_path)
     scan = {
         "scanId": scan_id,
         "login": login,
@@ -2306,6 +2316,142 @@ def cmd_collect(args: argparse.Namespace) -> int:
 # Command: verify (also commits state)
 # ---------------------------------------------------------------------------
 
+PLACEHOLDER_CELL_RE = re.compile(r"^(?:待填写|待补充|待完善|待处理|todo|tbd|n/?a|暂无|无|—|–|-|\.+)$", re.I)
+
+
+def md_table_cells(line: str) -> list[str] | None:
+    """Split one Markdown table row, respecting backslash-escaped pipes."""
+    s = line.strip()
+    if len(s) < 2 or not (s.startswith("|") and s.endswith("|")):
+        return None
+    inner = s[1:-1]
+    cells: list[str] = []
+    cur: list[str] = []
+    i = 0
+    while i < len(inner):
+        ch = inner[i]
+        if ch == "\\" and i + 1 < len(inner):
+            cur.append(ch)
+            cur.append(inner[i + 1])
+            i += 2
+            continue
+        if ch == "|":
+            cells.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    cells.append("".join(cur).strip())
+    return cells
+
+
+def clean_table_cell(cell: str) -> str:
+    s = re.sub(r"<!--.*?-->", "", cell or "", flags=re.S)
+    s = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", s)
+    s = s.replace("`", "").replace("**", "").replace("__", "").replace("~~", "")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def cell_has_meaningful_text(cell: str, minimum: int) -> bool:
+    s = clean_table_cell(cell)
+    if not s or PLACEHOLDER_CELL_RE.match(s):
+        return False
+    if re.search(r"待填写|待补充|待完善|TODO|TBD", s, re.I):
+        return False
+    return len(re.findall(r"[0-9A-Za-z\u4e00-\u9fff]", s)) >= minimum
+
+
+def validate_report_structure(scan: dict[str, Any], report: str) -> list[str]:
+    """Structural checks beyond plain substring presence.
+
+    Verifies that every required row is an actual table row with seven cells,
+    has non-placeholder gist + advice cells and the row's own link, that bot
+    rows are six-cell table rows with content and link, that every tracked
+    item appears in the right overview table, that warning text reached the
+    report, and that the report names the bound scanId.
+    """
+    errors: list[str] = []
+    lines = report.splitlines()
+
+    for row in scan.get("required", []):
+        rid = row["id"]
+        marker = f"<!-- row:{rid} -->"
+        hits = [(i, line) for i, line in enumerate(lines) if marker in line]
+        if not hits:
+            errors.append(f"缺少主表行 {rid} 的标记 `{marker}`（{row.get('kind')} · {row.get('repo')}#{row.get('number')}）")
+            continue
+        if len(hits) > 1:
+            errors.append(f"主表行 {rid} 的标记出现了 {len(hits)} 次；必须且只能在主表该行出现一次。")
+            continue
+        _, line = hits[0]
+        cells = md_table_cells(line)
+        if cells is None or len(cells) != 7:
+            errors.append(f"主表行 {rid} 不是完整的 7 列 Markdown 表格行（必须保留 7 列并把标记留在链接格内）。")
+            continue
+        if not cell_has_meaningful_text(cells[3], 6):
+            errors.append(f"主表行 {rid} 的“评论大意”为空、过短或仍是占位（需实际概括评论内容）。")
+        if not cell_has_meaningful_text(cells[4], 4):
+            errors.append(f"主表行 {rid} 的“我们的修复 / 回复意见”为空、过短或仍是占位（需给出可执行的修复或回复建议）。")
+        if row.get("link") and row["link"] not in cells[6]:
+            errors.append(f"主表行 {rid} 的链接格未包含该行链接 {row['link']}。")
+
+    for bot in scan.get("bot_events", []):
+        bid = bot["id"]
+        marker = f"<!-- bot:{bid} -->"
+        hits = [(i, line) for i, line in enumerate(lines) if marker in line]
+        if not hits:
+            errors.append(f"缺少机器人动态 {bid} 的标记 `{marker}`。")
+            continue
+        if len(hits) > 1:
+            errors.append(f"机器人动态 {bid} 的标记出现了 {len(hits)} 次；只能出现一次。")
+            continue
+        _, line = hits[0]
+        cells = md_table_cells(line)
+        if cells is None or len(cells) != 6:
+            errors.append(f"机器人动态 {bid} 不是完整的 6 列 Markdown 表格行。")
+            continue
+        if len(clean_table_cell(cells[4])) < 2:
+            errors.append(f"机器人动态 {bid} 缺少内容摘要或占位。")
+        if bot.get("url") and bot["url"] not in cells[5]:
+            errors.append(f"机器人动态 {bid} 的链接格未包含 {bot['url']}。")
+
+    scan_id = scan.get("scanId")
+    if scan_id and scan_id not in report:
+        errors.append(f"日报未写明扫描批次 scanId `{scan_id}`（必须保留审计章节中的扫描批次）。")
+
+    def region(start: str, end: str | None) -> str:
+        i = report.find(start)
+        if i < 0:
+            return ""
+        j = report.find(end, i + len(start)) if end else -1
+        return report[i:j] if j >= 0 else report[i:]
+
+    pr_region = region("<!-- overview:pr -->", "<!-- overview:issue -->")
+    issue_region = region("<!-- overview:issue -->", "<!-- bot-section -->")
+    for ov in scan.get("overview", []):
+        key = f"{ov.get('repo')}#{ov.get('number')}"
+        table_region = pr_region if ov.get("kind") == "pr" else issue_region
+        in_table = any(
+            line.strip().startswith("|") and key in line
+            for line in table_region.splitlines()
+        )
+        if not in_table:
+            errors.append(f"{'PR' if ov.get('kind') == 'pr' else 'Issue'} 状态总览缺少 `{key}` 的表格行。")
+
+    priority_match = re.search(r"^#{2,3}\s*今日优先[^\n]*\n(.*?)(?=\n#{2,3}\s|\Z)", report, re.S | re.M)
+    if not priority_match:
+        errors.append("缺少“今日优先”章节。")
+    elif not any(cell_has_meaningful_text(line, 4) for line in priority_match.group(1).splitlines() if line.strip()):
+        errors.append("“今日优先”没有填写实际内容。")
+
+    audit_region = region("<!-- audit-section -->", None)
+    for warning in (scan.get("audit") or {}).get("warnings", []):
+        probe = str(warning).strip()[:24]
+        if probe and probe not in audit_region:
+            errors.append(f"审计章节缺少本轮 warning 提示：{probe}…")
+    return errors
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     scan_dir = Path(args.scan_dir).resolve() if args.scan_dir else LATEST_DIR
     scan_path = scan_dir / "scan.json"
@@ -2323,29 +2469,15 @@ def cmd_verify(args: argparse.Namespace) -> int:
         return 2
     report = report_path.read_text(encoding="utf-8")
     errors: list[str] = []
-
-    def check_marker(marker: str, label: str) -> None:
-        if marker not in report:
-            errors.append(f"缺少 {label} 标记 `{marker}`")
-
-    for row in scan.get("required", []):
-        rid = row["id"]
-        check_marker(f"<!-- row:{rid} -->", f"主表行 {rid}（{row.get('kind')} · {row.get('repo')}#{row.get('number')}）")
-        link = row.get("link")
-        if link and link not in report:
-            errors.append(f"主表行 {rid} 缺少链接 {link}")
-    for bot in scan.get("bot_events", []):
-        bid = bot["id"]
-        check_marker(f"<!-- bot:{bid} -->", f"机器人动态 {bid}")
-        if bot.get("url") and bot["url"] not in report:
-            errors.append(f"机器人动态 {bid} 缺少链接 {bot['url']}")
     for token, label in [
         ("<!-- overview:pr -->", "PR 状态总览"),
         ("<!-- overview:issue -->", "Issue 状态总览"),
         ("<!-- bot-section -->", "机器人动态章节"),
         ("<!-- audit-section -->", "数据完整性核对章节"),
     ]:
-        check_marker(token, label)
+        if token not in report:
+            errors.append(f"缺少 {label} 标记 `{token}`")
+    errors.extend(validate_report_structure(scan, report))
     if "待填写" in report:
         errors.append("日报中仍有“待填写”占位符，尚未完成所有评论大意/修复意见/今日优先。")
     if len(report.strip()) < 200:
@@ -2383,8 +2515,15 @@ def cmd_verify(args: argparse.Namespace) -> int:
             "requiredRows": len(scan.get("required", [])),
             "botEvents": len(scan.get("bot_events", [])),
         })
-    # Mark this scan finalized (both latest and archive copies)
-    for d in (scan_dir, ARCHIVE_DIR / scan["scanId"]):
+    # Mark this scan finalized (archive copy, plus latest when it still points to this scan)
+    finalize_dirs = {scan_dir, ARCHIVE_DIR / scan["scanId"]}
+    if (LATEST_DIR / "scan.json").exists():
+        try:
+            if load_json(LATEST_DIR / "scan.json").get("scanId") == scan["scanId"]:
+                finalize_dirs.add(LATEST_DIR)
+        except Exception:
+            pass
+    for d in finalize_dirs:
         if d.exists():
             write_json(d / "finalized.json", {
                 "scanId": scan["scanId"], "reportPath": str(report_path), "finalizedAt": iso_z(now_utc()),
