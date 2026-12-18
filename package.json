@@ -1,0 +1,44 @@
+{
+  "name": "dsh-plugin-github-daily",
+  "version": "0.1.0",
+  "description": "GitHub daily patrol for DeepSeek Harness: full comment collection through the GitHub API and a verify-before-commit daily report workflow. No web search is used.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "tools/github_daily.py",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.4"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "github",
+    "pull-request",
+    "issue",
+    "daily-report"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/4evour/dsh-plugin-github-daily.git"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "GitHub daily patrol",
+    "description": "Adds two tools that read all open PR and Issue comments through the GitHub API and build the daily handling report. It does not use web search."
+  }
+}

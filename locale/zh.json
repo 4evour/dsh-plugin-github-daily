@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "GitHub 每日巡检",
+    "description": "提供两个工具，通过 GitHub API 全量读取自己 open PR 与 Issue 的评论区并生成每日处理报告；不使用网页搜索，也不消耗搜索额度。"
+  }
+}

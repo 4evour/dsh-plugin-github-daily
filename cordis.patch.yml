@@ -1,0 +1,11 @@
+# GitHub daily patrol — Host-only DSH bundle.
+# Inserts one Host row; tools are registered through ctx.tools on activation.
+# Runtime data (state/scans/reports) is kept outside the package:
+#   dataDir empty -> <session working directory>/github-daily
+- insert:
+    - id: github-daily
+      name: dsh-plugin-github-daily
+      config:
+        login: 4evour
+        dataDir: ''
+        pythonPath: ''
