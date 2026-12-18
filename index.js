@@ -278,6 +278,8 @@ function renderCollect(_args, value) {
   if (value.warnings?.length) {
     lines.push('warnings:')
     for (const w of value.warnings) lines.push(`- ${w}`)
+  } else {
+    lines.push('warnings: none')
   }
   lines.push('Next: read inputPath and templatePath completely; write the final report to reportPath; then call github_daily_verify with report = reportPath. State is not advanced until verify succeeds.')
   return [{ type: 'text', text: lines.join('\n') }]
