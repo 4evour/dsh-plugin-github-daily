@@ -289,7 +289,7 @@ function renderCollect(_args, value) {
   } else {
     lines.push('warnings: none')
   }
-  lines.push('Next: read inputPath and templatePath completely; write the final report to reportPath; then call github_daily_verify with report = reportPath. State is not advanced until verify succeeds.')
+  lines.push('Next: read inputPath and templatePath completely; write the final report to reportPath; then call github_daily_verify with report = reportPath and scanId = the scanId above. State is not advanced until verify succeeds.')
   return [{ type: 'text', text: lines.join('\n') }]
 }
 
@@ -349,7 +349,7 @@ export function apply(ctx, config = {}) {
       'Collect the GitHub data needed for the daily patrol report. Reads every open PR and Issue authored by the configured GitHub login ' +
       '(all pages of conversation comments, reviews, inline review comments, plus CI/merge state), verifies comment counts, diffs against the saved baseline, ' +
       'and writes a scan packet with inputPath, templatePath and reportPath. Uses only the local authenticated `gh` account and api.github.com; it never calls web search or fetch. ' +
-      'This tool does NOT advance the baseline. After it succeeds, read inputPath and templatePath, write the complete Markdown report to reportPath, then call github_daily_verify with report = reportPath.',
+      'This tool does NOT advance the baseline. After it succeeds, read inputPath and templatePath, write the complete Markdown report to reportPath, then call github_daily_verify with report = reportPath and scanId = the scanId from this result.',
     parameters: {
       type: 'object',
       additionalProperties: false,
